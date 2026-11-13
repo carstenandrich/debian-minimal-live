@@ -1,4 +1,4 @@
-# select Debian suite (supports bookwork, trixie, and sid)
+# select Debian suite (supports trixie and sid; UKI profiles require systemd >= 257)
 DEBIAN_SUITE=sid
 
 # default target: build disk image
@@ -8,7 +8,7 @@ default: image_uefi.bin
 # delete all build artifacts
 .PHONY: clean
 clean:
-	rm -rf bootstrap rootfs image_uefi.bin rootfs-overlay.deb
+	rm -rf bootstrap rootfs rootfs-*.squashfs debian-live.efi image_uefi.bin rootfs-overlay.deb
 	make -C memtest86plus/build/x86_64 clean
 
 # dependency: build rootfs-overlay.deb from source files
@@ -29,9 +29,10 @@ bootstrap:
 	rm -rf bootstrap/run/*
 
 # second step: build rootfs from bootstrapped system
-rootfs: bootstrap rootfs-overlay.deb rootfs.sh rootfs_chroot.sh
+rootfs: bootstrap rootfs-overlay.deb rootfs.sh rootfs_chroot.sh include.d
 	DEBIAN_SUITE=$(DEBIAN_SUITE) ./rootfs.sh
 
-# third step: generate UEFI disk image from rootfs
-image_uefi.bin: image_uefi.sh rootfs rootfs-overlay.tar.d memtest86plus/build/x86_64/mt86plus
+# third step: generate unified kernel image (debian-live.efi), root filesystem
+# image (rootfs-<sha256>.squashfs), and UEFI disk image containing both
+image_uefi.bin: image_uefi.sh rootfs memtest86plus/build/x86_64/mt86plus
 	./image_uefi.sh

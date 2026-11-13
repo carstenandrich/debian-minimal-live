@@ -1,5 +1,5 @@
 Package: rootfs-overlay
-Version: 0.1
+Version: 0.2
 Architecture: all
 Maintainer: Carsten Andrich
-Description: mount root filesystem read-only using overlayfs and tmpfs
+Description: boot root filesystem image from FAT file system using overlayfs and tmpfs

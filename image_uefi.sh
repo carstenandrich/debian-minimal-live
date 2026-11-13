@@ -22,14 +22,43 @@ cleanup()
 trap "cleanup" EXIT INT
 
 # delete old artifacts
-rm -f rootfs.squashfs image_uefi.bin
+rm -f rootfs.squashfs rootfs-*.squashfs debian-live.efi debian-live-nocopy.efi image_uefi.bin
 
-# create compressed rootfs archive
+# get kernel version
+KERNEL=$(readlink rootfs/vmlinuz)
+KERNEL_VERSION=${KERNEL#boot/vmlinuz-}
+
+# create compressed rootfs image, named after its SHA-256 checksum. the
+# checksum is passed to the initramfs via kernel command line, which searches
+# all FAT file systems for the image (see rootfs-overlay.deb.d/)
 mksquashfs rootfs rootfs.squashfs -comp zstd -e boot -e initrd.img -e initrd.img.old -e vmlinuz -e vmlinuz.old
-SQUASHFS_SIZE=$(stat -c %s rootfs.squashfs)
+SHA256=$(sha256sum rootfs.squashfs | cut -d ' ' -f 1)
+mv rootfs.squashfs rootfs-$SHA256.squashfs
+CMDLINE="boot=rootfs-overlay rootfs-overlay-sha256=$SHA256"
 
-# create sparse file for disk image that fits squashfs + 64 MiB
-dd if=/dev/null of=image_uefi.bin bs=1M seek=$(($SQUASHFS_SIZE / 1024 / 1024 + 64))
+# create unified kernel image (UKI) with two profiles (enumerated as separate
+# entries by systemd-boot, profile 0 is the default when booted directly),
+# using the stub of the live system and ukify of the build host (>= 257)
+ukify build \
+	--stub=rootfs/usr/lib/systemd/boot/efi/addonx64.efi.stub \
+	--profile="$(printf 'ID=nocopy\nTITLE=load from boot medium')" \
+	--cmdline="$CMDLINE rootfs-overlay-copy=0" \
+	--output=debian-live-nocopy.efi
+ukify build \
+	--stub=rootfs/usr/lib/systemd/boot/efi/linuxx64.efi.stub \
+	--linux=rootfs/boot/vmlinuz-$KERNEL_VERSION \
+	--initrd=rootfs/boot/initrd.img-$KERNEL_VERSION \
+	--uname=$KERNEL_VERSION \
+	--os-release=@rootfs/usr/lib/os-release \
+	--profile="$(printf 'ID=copy\nTITLE=copy to ramdisk, boot medium unpluggable')" \
+	--cmdline="$CMDLINE rootfs-overlay-copy=1" \
+	--join-profile=debian-live-nocopy.efi \
+	--output=debian-live.efi
+rm debian-live-nocopy.efi
+
+# create sparse file for disk image that fits UKI + squashfs + 64 MiB
+SIZE=$(($(stat -c %s debian-live.efi) + $(stat -c %s rootfs-$SHA256.squashfs)))
+dd if=/dev/null of=image_uefi.bin bs=1M seek=$(($SIZE / 1024 / 1024 + 64))
 # create MBR partition table with single EFI system parititon (ESP)
 sfdisk image_uefi.bin <<-EOF
 	label: mbr
@@ -39,18 +68,14 @@ EOF
 # mount disk image as loop device and format with FAT32
 DEV=$(losetup --find --show --partscan image_uefi.bin)
 mkfs.vfat -F32 ${DEV}p1
-UUID=$(blkid -s UUID -o value ${DEV}p1)
 
 # mount FAT32 partition
 mkdir -p image_uefi.mnt
 mount ${DEV}p1 image_uefi.mnt
 
-# get kernel version
-KERNEL=$(readlink rootfs/vmlinuz)
-KERNEL_VERSION=${KERNEL#boot/vmlinuz-}
-
-# create systemd-boot configuration
-mkdir -p image_uefi.mnt/EFI/BOOT/ image_uefi.mnt/loader/entries/ image_uefi.mnt/EFI/memtest86+/
+# create systemd-boot configuration (UKI in /EFI/Linux/ is discovered
+# automatically, including its profiles)
+mkdir -p image_uefi.mnt/EFI/BOOT/ image_uefi.mnt/EFI/Linux/ image_uefi.mnt/loader/entries/ image_uefi.mnt/EFI/memtest86+/
 if [ -e rootfs/usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed ] ; then
 	cp rootfs/usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed image_uefi.mnt/EFI/BOOT/BOOTX64.EFI
 else
@@ -58,35 +83,15 @@ else
 fi
 cp memtest86plus/build/x86_64/mt86plus image_uefi.mnt/EFI/memtest86+/memtest86+.efi
 cat >image_uefi.mnt/loader/loader.conf <<-EOF
-	default  debian.conf
+	default  debian-live.efi
 	timeout  3
-EOF
-cat >image_uefi.mnt/loader/entries/debian.conf <<-EOF
-	title   Debian Linux $KERNEL_VERSION (copy to ramdisk, boot medium unpluggable)
-	linux   /vmlinuz-$KERNEL_VERSION
-	initrd  /initrd.img-$KERNEL_VERSION
-	options root=UUID=$UUID ro rootfs-overlay=2
-EOF
-cat >image_uefi.mnt/loader/entries/debian-nocopy.conf <<-EOF
-	title   Debian Linux $KERNEL_VERSION (load from boot medium)
-	linux   /vmlinuz-$KERNEL_VERSION
-	initrd  /initrd.img-$KERNEL_VERSION
-	options root=UUID=$UUID ro rootfs-overlay=1
 EOF
 cat >image_uefi.mnt/loader/entries/memtest.conf <<-EOF
 	title   Memtest86+
 	efi     /EFI/memtest86+/memtest86+.efi
 EOF
 
-# copy kernel, initramfs, and squashfs on boot partition
-cp rootfs/boot/initrd.img-$KERNEL_VERSION rootfs/boot/vmlinuz-$KERNEL_VERSION image_uefi.mnt/
-cp --no-target-directory rootfs.squashfs image_uefi.mnt/rootfs.squashfs
-rm rootfs.squashfs
-
-# create overlay tarball with appropriate file attributes
-tar -cf rootfs-overlay.tar --owner=root:0    --group=root:0    -C rootfs-overlay.tar.d/ etc/ root/
-tar -rf rootfs-overlay.tar --owner=user:1000 --group=user:1000 -C rootfs-overlay.tar.d/ home/user/
-gzip -c rootfs-overlay.tar >image_uefi.mnt/rootfs-overlay.tar.gz
-rm rootfs-overlay.tar
+# copy UKI and squashfs onto boot partition
+cp debian-live.efi rootfs-$SHA256.squashfs image_uefi.mnt/EFI/Linux/
 
 # cleanup() will be called by EXIT trap

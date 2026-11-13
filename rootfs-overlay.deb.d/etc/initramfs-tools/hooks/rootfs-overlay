@@ -20,5 +20,7 @@ force_load vfat
 force_load nls_ascii
 force_load nls_cp437
 force_load nls_utf8
+force_load nls_iso8859-1
+force_load loop
 force_load overlay
 force_load squashfs

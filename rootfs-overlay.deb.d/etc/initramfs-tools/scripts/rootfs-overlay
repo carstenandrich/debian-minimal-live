@@ -1,0 +1,127 @@
+#!/bin/sh
+# initramfs-tools boot script, selected via kernel command line
+# `boot=rootfs-overlay` (sourced by /init instead of /scripts/local).
+#
+# Searches all FAT file systems for the root filesystem image
+# rootfs-<sha256>.squashfs (root directory and up to two directories deep,
+# e.g., /EFI/Linux/), mounts it read-only beneath a tmpfs-backed OverlayFS,
+# and mounts the latter as root filesystem.
+#
+# Kernel command line parameters:
+#   rootfs-overlay-sha256=<sha256>  SHA-256 checksum of root filesystem image
+#                                   (part of its file name, required)
+#   rootfs-overlay-copy=1           copy image to RAM (default, boot medium
+#                                   unpluggable)
+#   rootfs-overlay-copy=0           mount image from boot medium
+#   rootdelay=<seconds>             how long to wait for the boot medium
+#                                   (default 30)
+
+mount_top()
+{
+	:
+}
+
+mount_premount()
+{
+	:
+}
+
+mount_bottom()
+{
+	:
+}
+
+# mount every FAT file system and look for the image. sets $image on success.
+# codepage/iocharset are given explicitly to not depend on kernel defaults
+# (iocharset=utf8 would make file name lookups case-sensitive).
+rootfs_overlay_find()
+{
+	local dev
+
+	for dev in $(blkid -c /dev/null -t TYPE=vfat -o device) ; do
+		mount -t vfat -o ro,codepage=437,iocharset=iso8859-1 "$dev" /mnt/rootfs-overlay-medium 2>/dev/null \
+			|| continue
+		image=$(find /mnt/rootfs-overlay-medium -maxdepth 3 -type f -iname "rootfs-${rootfs_overlay_sha256}.squashfs" | sed -n 1p)
+		if [ -n "$image" ] ; then
+			log_success_msg "rootfs-overlay found root filesystem image $dev:${image#/mnt/rootfs-overlay-medium}"
+			return 0
+		fi
+		umount /mnt/rootfs-overlay-medium
+	done
+	return 1
+}
+
+mountroot()
+{
+	local arg i
+
+	rootfs_overlay_sha256=
+	rootfs_overlay_copy=1
+	for arg in $(cat /proc/cmdline) ; do
+		case "$arg" in
+		rootfs-overlay-sha256=*)
+			rootfs_overlay_sha256=${arg#rootfs-overlay-sha256=}
+			;;
+		rootfs-overlay-copy=*)
+			rootfs_overlay_copy=${arg#rootfs-overlay-copy=}
+			;;
+		esac
+	done
+	[ -n "$rootfs_overlay_sha256" ] \
+		|| panic "ERROR: rootfs-overlay requires rootfs-overlay-sha256= on kernel command line"
+
+	# wait for boot medium (USB storage may take a few seconds to appear).
+	# if it is not found, panic drops into a shell and searching resumes once
+	# the shell is exited.
+	mkdir -p /mnt/rootfs-overlay-medium
+	wait_for_udev 10
+	i=0
+	until rootfs_overlay_find ; do
+		i=$((i + 1))
+		if [ "$i" -gt "${ROOTDELAY:-30}" ] ; then
+			panic "ERROR: rootfs-overlay found no rootfs-${rootfs_overlay_sha256}.squashfs on any FAT file system"
+			i=0
+		fi
+		sleep 1
+	done
+
+	# create overlay mountpoint and mount backing tmpfs
+	mkdir -p /mnt/rootfs-overlay \
+		|| panic "ERROR: rootfs-overlay failed to create overlay tmpfs mount point"
+	mount -t tmpfs -o mode=0700 tmpfs /mnt/rootfs-overlay \
+		|| panic "ERROR: rootfs-overlay failed to mount tmpfs"
+	mkdir /mnt/rootfs-overlay/lower /mnt/rootfs-overlay/upper /mnt/rootfs-overlay/work /mnt/rootfs-overlay/boot \
+		|| panic "ERROR: rootfs-overlay failed to create overlay mount points"
+
+	if [ "$rootfs_overlay_copy" = 0 ] ; then
+		# keep boot medium mounted (not unpluggable)
+		mount --move /mnt/rootfs-overlay-medium /mnt/rootfs-overlay/boot \
+			|| panic "ERROR: rootfs-overlay failed to move boot medium mount"
+		image=/mnt/rootfs-overlay/boot/${image#/mnt/rootfs-overlay-medium/}
+	else
+		# copy image to RAM (boot medium unpluggable)
+		chmod 500 /mnt/rootfs-overlay/boot
+		log_begin_msg "rootfs-overlay copying root filesystem image to memory"
+		cp "$image" /mnt/rootfs-overlay/boot/rootfs.squashfs &&
+		chmod 400 /mnt/rootfs-overlay/boot/rootfs.squashfs \
+			|| panic "ERROR: rootfs-overlay failed to copy $image"
+		log_end_msg
+		umount /mnt/rootfs-overlay-medium \
+			|| panic "ERROR: rootfs-overlay failed to unmount boot medium"
+		image=/mnt/rootfs-overlay/boot/rootfs.squashfs
+	fi
+
+	# loop mount image on lowerdir
+	mount -t squashfs -o loop,ro "$image" /mnt/rootfs-overlay/lower \
+		|| panic "ERROR: rootfs-overlay failed to loop mount $image in overlay lowerdir"
+
+	# mount overlay as new rootfs
+	mount -t overlay overlay -o lowerdir=/mnt/rootfs-overlay/lower,upperdir=/mnt/rootfs-overlay/upper,workdir=/mnt/rootfs-overlay/work "${rootmnt}" \
+		|| panic "ERROR: rootfs-overlay failed to mount overlay"
+
+	# move tmpfs backing the overlayfs into rootfs mountpoint
+	mkdir -p "${rootmnt}/mnt/rootfs-overlay" \
+		|| panic "ERROR: rootfs-overlay failed to create overlay tmpfs mount point inside overlay"
+	mount --move /mnt/rootfs-overlay "${rootmnt}/mnt/rootfs-overlay" \
+		|| panic "ERROR: rootfs-overlay failed to move overlay tmpfs into overlay"
+}

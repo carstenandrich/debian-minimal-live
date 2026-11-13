@@ -70,3 +70,11 @@ bwrap --clearenv \
 
 # remove cdebootstrap helper that inhibits service invocation
 dpkg --root=rootfs --purge cdebootstrap-helper-rc.d
+
+# copy files from include.d/ into rootfs with appropriate ownership
+# (git retains file modes, but not ownership). --no-overwrite-dir retains
+# attributes of existing directories (e.g., /root).
+tar -c -C include.d/ --owner=root:0 --group=root:0 etc/ root/ \
+	| tar -x -C rootfs/ --no-overwrite-dir
+tar -c -C include.d/ --owner=user:1000 --group=user:1000 home/user/ \
+	| tar -x -C rootfs/ --no-overwrite-dir --numeric-owner

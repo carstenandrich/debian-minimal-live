@@ -11,8 +11,8 @@ and/or easily customizable live system image builder.
   * UEFI boot only (legacy BIOS not supported)
   * Easily customizable (single shell script assembles live system)
   * Boot medium unpluggable after boot (image copied into RAM)
-  * Retroactive configuration without rebuilding image (OverlayFS populated
-    from .tar file during early boot)
+  * Unified kernel image (UKI) finds its root filesystem image automatically
+    on any FAT partition, no boot loader configuration required
   * Experimental [installer](https://github.com/carstenandrich/debian-minimal-installer/)
     (non-interactive install of minimal Debian system in <3 minutes)
   * [Memtest86+](https://memtest.org/) compiled and included in image (can be
@@ -32,14 +32,14 @@ Install required dependencies:
 ```sh
 sudo apt-get install \
 	apt bubblewrap build-essential cdebootstrap coreutils dosfstools dpkg \
-	fdisk mount squashfs-tools util-linux
+	fdisk mount squashfs-tools systemd-ukify util-linux
 ```
 
 Optional:
 
   * Modify [`rootfs_chroot.sh`](./rootfs_chroot.sh) to adjust list of installed
     packages.
-  * Change included files in [`rootfs-overlay.tar.d/`](./rootfs-overlay.tar.d/).
+  * Change files copied into the root filesystem in [`include.d/`](./include.d/).
 
 Build image and write it onto bootable storage medium (e.g., USB drive):
 
@@ -62,10 +62,8 @@ not installed by default.
 
 The live system relies on a compressed SquashFS read-only root file system
 combined with an OverlayFS for volatile run-time write access.
-The OverlayFS is initialized from a compressed .tar file during early boot (in
-initramfs), enabling retroactively customized replication of a single live image
-for deployment on multiple systems that require different configurations.
-Systemd-boot is used as boot loader, so only UEFI is supported.
+Kernel and initramfs are packed into a unified kernel image (UKI), so only UEFI
+is supported.
 
 The build process is implemented by multiple, compartmentalized shell scripts.
 A [Makefile](./Makefile) is used to orchestrate the build including dependency
@@ -79,7 +77,7 @@ The following targets are supported:
 `clean`          | Delete all build artifacts
 `bootstrap`      | Bootstrap a minimal Debian system
 `rootfs`         | Build full root filesystem (depends on `bootstrap`)
-`image_uefi.bin` | Generate disk image for UEFI boot (depends on `rootfs`)
+`image_uefi.bin` | Generate UKI, root filesystem image, and disk image for UEFI boot (depends on `rootfs`)
 
 
 ## 1. Bootstrap
@@ -104,24 +102,44 @@ The actual installation process of the full Debian system is handled by
 [`rootfs_chroot.sh`](./rootfs_chroot.sh). It is called from `rootfs.sh` via
 chroot into the `rootfs/` directory. Modify `rootfs_chroot.sh` to customize the
 list of installed packages and configure the system to suit your needs.
+Finally, the files in [`include.d/`](./include.d/) are
+copied into `rootfs/`.
 
 
-## 3. Generate UEFI Disk Image
+## 3. Generate UKI and UEFI Disk Image
 
-[`image_uefi.sh`](./image_uefi.sh) generates a bootable, MBR partitioned disk
-image file (`image_uefi.bin`).
-The image contains a FAT32 UEFI system partition (ESP) with
+[`image_uefi.sh`](./image_uefi.sh) packs the previously built root filesystem
+in `rootfs/` into a SquashFS image named after its SHA-256 checksum
+(`rootfs-<sha256>.squashfs`). Kernel and initramfs are packed into a unified
+kernel image (UKI, `debian-live.efi`), whose built-in kernel command line
+contains the checksum (`rootfs-overlay-sha256=<sha256>`). During early boot,
+the initramfs searches all FAT file systems for `rootfs-<sha256>.squashfs` (in
+the root directory and up to two directories deep, e.g., `/EFI/Linux/`), mounts
+it read-only beneath a tmpfs-backed OverlayFS, and boots from the latter. No
+root device has to be configured.
+
+The UKI contains two profiles, which
 [systemd-boot](https://www.freedesktop.org/software/systemd/man/systemd-boot.html)
-as UEFI boot loader.
-**Legacy BIOS boot is not supported!**
+lists as separate boot entries:
 
-The previously built root filesystem in `rootfs/` is packed into a SquashFS
-image (`rootfs.squashfs`) and the initial contents of the OverlayFS are packed
-from the directory `rootfs-overlay.tar.d/` into `rootfs-overlay.tar.gz`. Both
-files are copied onto the ESP. `rootfs-overlay.tar.gz` can be easily replaced
-retroactively to change the live system without re-packing the SquashFS.
-As the overlay is initialized during early boot (from initramfs), this will also
-affect the regular boot process performed by systemd.
+  * copy root filesystem image to RAM, boot medium unpluggable
+    (`rootfs-overlay-copy=1`, default when booting the UKI directly)
+  * load root filesystem image from boot medium (`rootfs-overlay-copy=0`)
+
+UKI and SquashFS image can be copied onto any FAT partition, e.g., an existing
+ESP or USB drive:
+
+```sh
+cp debian-live.efi rootfs-*.squashfs /boot/efi/EFI/Linux/
+# or (boots without boot loader)
+cp debian-live.efi /media/usb_drive/EFI/BOOT/BOOTX64.EFI
+cp rootfs-*.squashfs /media/usb_drive/
+```
+
+Additionally, a bootable, MBR partitioned disk image file (`image_uefi.bin`) is
+generated. It contains a FAT32 UEFI system partition (ESP) with systemd-boot as
+UEFI boot loader, the UKI, and the SquashFS image.
+**Legacy BIOS boot is not supported!**
 
 Use `dd` to dump the disk image on any bootable storage medium (e.g., USB-stick
 or SD-card):
