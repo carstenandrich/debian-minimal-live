@@ -45,11 +45,12 @@ Build image and write it onto bootable storage medium (e.g., USB drive):
 
 ```sh
 sudo make
-sudo dd if=image_uefi.bin of=/dev/sdX bs=4K status=progress
+sudo dd if=build/image_uefi.bin of=/dev/sdX bs=4K status=progress
 ```
 
-Note that running the build process on a tmpfs is likely to significantly
-accelerate the build process compared to a disk-backed filesystem.
+All build artifacts are placed in `build/`, a symlink to a directory in
+`/tmp`, which should ideally be a tmpfs (default since Debian Trixie) to
+accelerate the build. Its contents are lost on reboot.
 
 
 # Usage and Implementation Details
@@ -83,7 +84,7 @@ The following targets are supported:
 ## 1. Bootstrap
 
 First, a minimal Debian system is bootstrapped via (c)debootstrap into
-the directory `bootstrap/`. As bootstrapping is slower than regular package
+the directory `build/bootstrap/`. As bootstrapping is slower than regular package
 installation and typically implies downloading the required packages from Debian
 mirrors, the bootstrapping result is cached to accelerate subsequent rebuilds.
 It shouldn't be necessary to modify the bootstrapping process to customize the
@@ -100,16 +101,16 @@ the build process.
 
 The actual installation process of the full Debian system is handled by
 [`rootfs_chroot.sh`](./rootfs_chroot.sh). It is called from `rootfs.sh` via
-chroot into the `rootfs/` directory. Modify `rootfs_chroot.sh` to customize the
+chroot into the `build/rootfs/` directory. Modify `rootfs_chroot.sh` to customize the
 list of installed packages and configure the system to suit your needs.
 Finally, the files in [`include.d/`](./include.d/) are
-copied into `rootfs/`.
+copied into `build/rootfs/`.
 
 
 ## 3. Generate UKI and UEFI Disk Image
 
 [`image_uefi.sh`](./image_uefi.sh) packs the previously built root filesystem
-in `rootfs/` into a SquashFS image named after its SHA-256 checksum
+in `build/rootfs/` into a SquashFS image named after its SHA-256 checksum
 (`rootfs-<sha256>.squashfs`). Kernel and initramfs are packed into a unified
 kernel image (UKI, `debian-live.efi`), whose built-in kernel command line
 contains the checksum (`rootfs-overlay-sha256=<sha256>`). During early boot,
@@ -130,10 +131,10 @@ UKI and SquashFS image can be copied onto any FAT partition, e.g., an existing
 ESP or USB drive:
 
 ```sh
-cp debian-live.efi rootfs-*.squashfs /boot/efi/EFI/Linux/
+cp build/debian-live.efi build/rootfs-*.squashfs /boot/efi/EFI/Linux/
 # or (boots without boot loader)
-cp debian-live.efi /media/usb_drive/EFI/BOOT/BOOTX64.EFI
-cp rootfs-*.squashfs /media/usb_drive/
+cp build/debian-live.efi /media/usb_drive/EFI/BOOT/BOOTX64.EFI
+cp build/rootfs-*.squashfs /media/usb_drive/
 ```
 
 Additionally, a bootable, MBR partitioned disk image file (`image_uefi.bin`) is
@@ -145,7 +146,7 @@ Use `dd` to dump the disk image on any bootable storage medium (e.g., USB-stick
 or SD-card):
 
 ```sh
-sudo dd if=image_uefi.bin of=/dev/sdX bs=4K status=progress
+sudo dd if=build/image_uefi.bin of=/dev/sdX bs=4K status=progress
 ```
 
 By default the disk image file is only marginally larger than the SquashFS.
@@ -168,29 +169,29 @@ Then boot the UEFI disk image via QEMU.
 Works without root permissions if the image is writable:
 
 ```sh
-sudo chmod 666 image_uefi.bin
+sudo chmod 666 build/image_uefi.bin
 qemu-system-x86_64 -bios /usr/share/ovmf/OVMF.fd \
 	-m 1G -machine q35,accel=kvm -cpu host -smp 2 \
 	-vga virtio -device qemu-xhci -device usb-tablet -device usb-kbd \
 	-nic user,hostfwd=tcp:127.0.0.1:2222-:22,model=virtio-net-pci \
-	-drive file=image_uefi.bin,aio=io_uring,cache=none,index=0,media=disk,format=raw,discard=unmap
+	-drive file=build/image_uefi.bin,aio=io_uring,cache=none,index=0,media=disk,format=raw,discard=unmap
 ```
 
 To test the scripted installer, you can create an additional disk backed by a
 sparse file:
 
 ```sh
-sudo chmod 666 image_uefi.bin
+sudo chmod 666 build/image_uefi.bin
 dd if=/dev/null bs=1G seek=8 of=/tmp/sdb.bin
 qemu-system-x86_64 -bios /usr/share/ovmf/OVMF.fd \
 	-m 1G -machine q35,accel=kvm -cpu host -smp 2 \
 	-vga virtio -device qemu-xhci -device usb-tablet -device usb-kbd \
 	-nic user,hostfwd=tcp:127.0.0.1:2222-:22,model=virtio-net-pci \
-	-drive file=image_uefi.bin,aio=io_uring,cache=none,index=0,media=disk,format=raw,discard=unmap \
+	-drive file=build/image_uefi.bin,aio=io_uring,cache=none,index=0,media=disk,format=raw,discard=unmap \
 	-drive file=/tmp/sdb.bin,if=virtio,cache=none,aio=io_uring,index=1,media=disk,format=raw,discard=unmap
 ```
 
 After installation, simply reboot the VM and it should boot from the install
-disk and not the live image. If not, remove the `-drive file=image_uefi.bin`
+disk and not the live image. If not, remove the `-drive file=build/image_uefi.bin`
 parameter to enforce booting from the installation disk. This step is required
 if QEMU/OVMF do not retain NVRAM contents between boots.

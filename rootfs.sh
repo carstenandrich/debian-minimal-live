@@ -1,13 +1,13 @@
 #!/bin/sh -eux
 
 # create clean rootfs from bootstrap
-rm -rf --one-file-system rootfs
-cp -a --reflink=auto bootstrap rootfs
+rm -rf --one-file-system build/rootfs
+cp -a --reflink=auto build/bootstrap build/rootfs
 
 # configure apt sources
-rm -f rootfs/etc/apt/sources.list
+rm -f build/rootfs/etc/apt/sources.list
 if [ "$DEBIAN_SUITE" = "sid" ] ; then
-	cat >rootfs/etc/apt/sources.list.d/debian.sources <<-EOF
+	cat >build/rootfs/etc/apt/sources.list.d/debian.sources <<-EOF
 		Types: deb
 		URIs: http://deb.debian.org/debian/
 		Suites: sid
@@ -15,7 +15,7 @@ if [ "$DEBIAN_SUITE" = "sid" ] ; then
 		Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
 	EOF
 else
-	cat >rootfs/etc/apt/sources.list.d/debian.sources <<-EOF
+	cat >build/rootfs/etc/apt/sources.list.d/debian.sources <<-EOF
 		Types: deb
 		URIs: http://deb.debian.org/debian/
 		Suites: ${DEBIAN_SUITE} ${DEBIAN_SUITE}-updates ${DEBIAN_SUITE}-backports
@@ -31,17 +31,17 @@ else
 fi
 
 # configure hostname
-echo "live" >rootfs/etc/hostname
-cat >rootfs/etc/hosts <<-EOF
+echo "live" >build/rootfs/etc/hostname
+cat >build/rootfs/etc/hosts <<-EOF
 	127.0.0.1 localhost
 	127.0.1.1 live
 EOF
 
 # update resolv.conf (may have changed since bootstrapping)
-cat /etc/resolv.conf >rootfs/etc/resolv.conf
+cat /etc/resolv.conf >build/rootfs/etc/resolv.conf
 
 # install rootfs-overlay package (overlayfs setup via initramfs scripts)
-dpkg --root=rootfs --install rootfs-overlay.deb
+dpkg --root=build/rootfs --install build/rootfs-overlay.deb
 
 # call chroot build script via env and bubblewrap:
 #   * clears environment variables (prevents locale issues)
@@ -56,7 +56,7 @@ bwrap --clearenv \
 	--setenv TERM "$TERM" \
 	--setenv USER "$USER" \
 	\
-	--bind rootfs/ / \
+	--bind build/rootfs/ / \
 	--dev /dev \
 	--proc /proc \
 	--tmpfs /run \
@@ -69,12 +69,12 @@ bwrap --clearenv \
 	/bin/sh -eux /tmp/rootfs_chroot.sh 3<rootfs_chroot.sh
 
 # remove cdebootstrap helper that inhibits service invocation
-dpkg --root=rootfs --purge cdebootstrap-helper-rc.d
+dpkg --root=build/rootfs --purge cdebootstrap-helper-rc.d
 
 # copy files from include.d/ into rootfs with appropriate ownership
 # (git retains file modes, but not ownership). --no-overwrite-dir retains
 # attributes of existing directories (e.g., /root).
 tar -c -C include.d/ --owner=root:0 --group=root:0 etc/ root/ \
-	| tar -x -C rootfs/ --no-overwrite-dir
+	| tar -x -C build/rootfs/ --no-overwrite-dir
 tar -c -C include.d/ --owner=user:1000 --group=user:1000 home/user/ \
-	| tar -x -C rootfs/ --no-overwrite-dir --numeric-owner
+	| tar -x -C build/rootfs/ --no-overwrite-dir --numeric-owner
