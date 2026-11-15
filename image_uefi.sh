@@ -22,6 +22,7 @@ cleanup()
 trap "cleanup" EXIT INT
 
 # delete old artifacts
+rm -rf build/debian-live.efi.d
 rm -f build/rootfs.squashfs build/rootfs-*.squashfs build/debian-live.efi build/debian-live-nocopy.efi build/image_uefi.bin
 
 # get kernel version
@@ -30,10 +31,13 @@ KERNEL_VERSION=${KERNEL#boot/vmlinuz-}
 
 # create compressed rootfs image, named after its SHA-256 checksum. the
 # checksum is passed to the initramfs via kernel command line, which searches
-# all FAT file systems for the image (see rootfs-overlay.deb.d/)
+# all FAT file systems for the image (see rootfs-overlay.deb.d/). the image is
+# a sidecar of the UKI, so it is placed in debian-live.efi.d/ (UAPI
+# convention: sidecars of foo.efi reside in foo.efi.d/)
 mksquashfs build/rootfs build/rootfs.squashfs -comp zstd -e boot -e initrd.img -e initrd.img.old -e vmlinuz -e vmlinuz.old
 SHA256=$(sha256sum build/rootfs.squashfs | cut -d ' ' -f 1)
-mv build/rootfs.squashfs build/rootfs-$SHA256.squashfs
+mkdir build/debian-live.efi.d
+mv build/rootfs.squashfs build/debian-live.efi.d/rootfs-$SHA256.squashfs
 CMDLINE="boot=rootfs-overlay rootfs-overlay-sha256=$SHA256"
 
 # use experimental minimal initrd if it has been built (make initrd), otherwise
@@ -65,7 +69,7 @@ ukify build \
 rm build/debian-live-nocopy.efi
 
 # create sparse file for disk image that fits UKI + squashfs + 64 MiB
-SIZE=$(($(stat -c %s build/debian-live.efi) + $(stat -c %s build/rootfs-$SHA256.squashfs)))
+SIZE=$(($(stat -c %s build/debian-live.efi) + $(stat -c %s build/debian-live.efi.d/rootfs-$SHA256.squashfs)))
 dd if=/dev/null of=build/image_uefi.bin bs=1M seek=$(($SIZE / 1024 / 1024 + 64))
 # create MBR partition table with single EFI system parititon (ESP)
 sfdisk build/image_uefi.bin <<-EOF
@@ -99,7 +103,7 @@ cat >build/image_uefi.mnt/loader/entries/memtest.conf <<-EOF
 	efi     /EFI/memtest86+/memtest86+.efi
 EOF
 
-# copy UKI and squashfs onto boot partition
-cp build/debian-live.efi build/rootfs-$SHA256.squashfs build/image_uefi.mnt/EFI/Linux/
+# copy UKI and its sidecar directory containing the squashfs onto boot partition
+cp -r build/debian-live.efi build/debian-live.efi.d build/image_uefi.mnt/EFI/Linux/
 
 # cleanup() will be called by EXIT trap

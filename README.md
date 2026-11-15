@@ -118,7 +118,7 @@ in `build/rootfs/` into a SquashFS image named after its SHA-256 checksum
 kernel image (UKI, `debian-live.efi`), whose built-in kernel command line
 contains the checksum (`rootfs-overlay-sha256=<sha256>`). During early boot,
 the initramfs searches all FAT file systems for `rootfs-<sha256>.squashfs` (in
-`/EFI/` and up to two directories below, e.g., `/EFI/Linux/`), mounts
+`/EFI/` and up to two directories below), mounts
 it read-only beneath a tmpfs-backed OverlayFS, and boots from the latter. No
 root device has to be configured.
 
@@ -130,14 +130,16 @@ lists as separate boot entries:
     (`rootfs-overlay-copy=1`, default when booting the UKI directly)
   * load root filesystem image from boot medium (`rootfs-overlay-copy=0`)
 
-UKI and SquashFS image can be copied onto any FAT partition, e.g., an existing
-ESP or USB drive:
+Following the UAPI convention for UKI sidecars, the SquashFS image is placed
+in a directory named after the UKI with suffix `.d/` (`debian-live.efi.d/`).
+UKI and sidecar directory can be copied onto any FAT partition, e.g., an
+existing ESP or USB drive:
 
 ```sh
-cp build/debian-live.efi build/rootfs-*.squashfs /boot/efi/EFI/Linux/
+cp -r build/debian-live.efi build/debian-live.efi.d /boot/efi/EFI/Linux/
 # or (boots without boot loader)
 cp build/debian-live.efi /media/usb_drive/EFI/BOOT/BOOTX64.EFI
-cp build/rootfs-*.squashfs /media/usb_drive/EFI/BOOT/
+cp -r build/debian-live.efi.d /media/usb_drive/EFI/BOOT/BOOTX64.EFI.d
 ```
 
 Additionally, a bootable, MBR partitioned disk image file (`image_uefi.bin`) is

@@ -67,6 +67,7 @@ build/initrd-minimal.img: initrd.sh initrd/init initrd/modules build/rootfs | bu
 	./initrd.sh
 
 # third step: generate unified kernel image (debian-live.efi), root filesystem
-# image (rootfs-<sha256>.squashfs), and UEFI disk image containing both
+# image (debian-live.efi.d/rootfs-<sha256>.squashfs), and UEFI disk image
+# containing both
 build/image_uefi.bin: image_uefi.sh build/rootfs build/memtest86plus/build/x86_64/mt86plus | build
 	./image_uefi.sh

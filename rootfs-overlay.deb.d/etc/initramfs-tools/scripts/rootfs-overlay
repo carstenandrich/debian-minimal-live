@@ -4,8 +4,9 @@
 #
 # Searches all FAT file systems for the root filesystem image
 # rootfs-<sha256>.squashfs (in /EFI/ and up to two directories below, e.g.,
-# /EFI/Linux/ or /EFI/BOOT/), mounts it read-only beneath a tmpfs-backed OverlayFS,
-# and mounts the latter as root filesystem.
+# in the UKI's sidecar directory /EFI/Linux/debian-live.efi.d/), mounts it
+# read-only beneath a tmpfs-backed OverlayFS, and mounts the latter as root
+# filesystem.
 #
 # Kernel command line parameters:
 #   rootfs-overlay-sha256=<sha256>  SHA-256 checksum of root filesystem image
