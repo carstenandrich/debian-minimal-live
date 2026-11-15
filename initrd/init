@@ -1,0 +1,140 @@
+#!/bin/busybox sh
+# Minimal PID 1 of the experimental initrd (alternative to initramfs-tools).
+#
+# Implements the same kernel command line interface as the initramfs-tools
+# boot script in rootfs-overlay.deb.d/: searches all FAT file systems for the
+# root filesystem image rootfs-<sha256>.squashfs (in /EFI/ and up to two
+# directories below, e.g., /EFI/Linux/ or /EFI/BOOT/), mounts it read-only
+# beneath a tmpfs-backed OverlayFS, and switches into the latter.
+#
+# Kernel command line parameters:
+#   rootfs-overlay-sha256=<sha256>  SHA-256 checksum of root filesystem image
+#                                   (part of its file name, required)
+#   rootfs-overlay-copy=1           copy image to RAM (default, boot medium
+#                                   unpluggable)
+#   rootfs-overlay-copy=0           mount image from boot medium
+#   rootdelay=<seconds>             how long to wait for the boot medium
+#                                   (default 30)
+
+/bin/busybox --install -s
+export PATH=/sbin:/bin:/usr/sbin:/usr/bin
+
+mount -t devtmpfs devtmpfs /dev
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+
+# print error and start panic shell. boot continues when the shell exits.
+panic()
+{
+	echo "initrd: ERROR: $*"
+	echo "initrd: starting panic shell, exit (CTRL+D) to continue boot"
+	setsid cttyhack sh
+}
+
+# parse kernel command line
+sha256=
+copy=1
+rootdelay=30
+for arg in $(cat /proc/cmdline) ; do
+	case "$arg" in
+	rootfs-overlay-sha256=*) sha256=${arg#rootfs-overlay-sha256=} ;;
+	rootfs-overlay-copy=*)   copy=${arg#rootfs-overlay-copy=} ;;
+	rootdelay=*)             rootdelay=${arg#rootdelay=} ;;
+	esac
+done
+[ -n "$sha256" ] || panic "rootfs-overlay-sha256= missing on kernel command line"
+
+# load drivers required to access the boot medium (dependency order resolved
+# by initrd.sh)
+for ko in $(cat /etc/modules) ; do
+	insmod "$ko" 2>/dev/null
+done
+
+# mount every FAT file system and look for the image. sets $image on success.
+# the FAT signature is checked first, because mounting other file systems as
+# vfat emits kernel errors. codepage/iocharset are given explicitly to not
+# depend on kernel defaults (iocharset=utf8 makes lookups case-sensitive).
+mkdir -p /mnt/rootfs-overlay-medium
+find_image()
+{
+	for sys_class_block in /sys/class/block/* ; do
+		dev=/dev/${sys_class_block##*/}
+		# skip loop devices
+		if [ -z "${dev##/dev/loop*}" ] ; then continue ; fi
+		# skip previously searched devices
+		if [ -d "/mnt/rootfs-overlay-probed/$dev" ] ; then continue ; fi
+		# check file system type at offsets 82 (FAT32) and 54 (FAT12/16)
+		if [ "$(dd if="$dev" bs=1 skip=82 count=5 2>/dev/null)" != "FAT32" ] &&
+		   [ "$(dd if="$dev" bs=1 skip=54 count=4 2>/dev/null)" != "FAT1" ] ; then
+			continue
+		fi
+		# mount the candidate partition. devices are only marked as searched
+		# once mounted, so devices that are not ready yet (e.g., card readers
+		# without media) are retried
+		mount -t vfat -o ro,codepage=437,iocharset=iso8859-1 "$dev" /mnt/rootfs-overlay-medium 2>/dev/null \
+			|| continue
+		mkdir -p "/mnt/rootfs-overlay-probed/$dev"
+		# find EFI/**/rootfs-$sha256.squashfs
+		image=$(find /mnt/rootfs-overlay-medium/EFI -maxdepth 3 -type f -iname "rootfs-$sha256.squashfs" 2>/dev/null | sed -n 1p)
+		if [ -n "$image" ] ; then
+			echo "initrd: found root filesystem image $dev:${image#/mnt/rootfs-overlay-medium}"
+			return 0
+		fi
+		umount /mnt/rootfs-overlay-medium
+	done
+	return 1
+}
+
+# wait for boot medium (USB storage may take a few seconds to appear)
+i=0
+until find_image ; do
+	i=$((i + 1))
+	if [ "$i" -gt 1 ] ; then
+		echo "Waiting for rootfs-$sha256.squashfs ... $i"
+	fi
+	if [ "$i" -gt "$rootdelay" ] ; then
+		panic "rootfs-$sha256.squashfs not found on any FAT file system"
+		i=0
+		# reset previously probed devices
+		rm -rf /mnt/rootfs-overlay-probed
+	fi
+	sleep 1
+done
+
+# mount tmpfs backing the overlay
+mkdir -p /mnt/rootfs-overlay
+mount -t tmpfs -o mode=0700 tmpfs /mnt/rootfs-overlay
+mkdir /mnt/rootfs-overlay/lower /mnt/rootfs-overlay/upper /mnt/rootfs-overlay/work /mnt/rootfs-overlay/boot
+
+if [ "$copy" = 0 ] ; then
+	# keep boot medium mounted (not unpluggable)
+	mount --move /mnt/rootfs-overlay-medium /mnt/rootfs-overlay/boot
+	image=/mnt/rootfs-overlay/boot/${image#/mnt/rootfs-overlay-medium/}
+else
+	# copy image to RAM (boot medium unpluggable)
+	echo "initrd: copying root filesystem image to RAM"
+	chmod 500 /mnt/rootfs-overlay/boot
+	cp "$image" /mnt/rootfs-overlay/boot/rootfs.squashfs \
+		|| panic "failed to copy $image to RAM"
+	chmod 400 /mnt/rootfs-overlay/boot/rootfs.squashfs
+	umount /mnt/rootfs-overlay-medium
+	image=/mnt/rootfs-overlay/boot/rootfs.squashfs
+fi
+
+# mount image as lower and overlay as new root
+mount -t squashfs -o loop,ro "$image" /mnt/rootfs-overlay/lower \
+	|| panic "failed to mount $image"
+mkdir -p /newroot
+mount -t overlay overlay \
+	-o lowerdir=/mnt/rootfs-overlay/lower,upperdir=/mnt/rootfs-overlay/upper,workdir=/mnt/rootfs-overlay/work \
+	/newroot || panic "failed to mount overlay"
+
+# move tmpfs backing the overlay into new root (same layout as initramfs-tools)
+mkdir -p /newroot/mnt/rootfs-overlay
+mount --move /mnt/rootfs-overlay /newroot/mnt/rootfs-overlay
+
+# hand over to systemd
+mount --move /dev /newroot/dev
+mount --move /proc /newroot/proc
+mount --move /sys /newroot/sys
+exec switch_root /newroot /sbin/init

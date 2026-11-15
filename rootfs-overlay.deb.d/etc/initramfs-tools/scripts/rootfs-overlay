@@ -3,8 +3,8 @@
 # `boot=rootfs-overlay` (sourced by /init instead of /scripts/local).
 #
 # Searches all FAT file systems for the root filesystem image
-# rootfs-<sha256>.squashfs (root directory and up to two directories deep,
-# e.g., /EFI/Linux/), mounts it read-only beneath a tmpfs-backed OverlayFS,
+# rootfs-<sha256>.squashfs (in /EFI/ and up to two directories below, e.g.,
+# /EFI/Linux/ or /EFI/BOOT/), mounts it read-only beneath a tmpfs-backed OverlayFS,
 # and mounts the latter as root filesystem.
 #
 # Kernel command line parameters:
@@ -41,7 +41,7 @@ rootfs_overlay_find()
 	for dev in $(blkid -c /dev/null -t TYPE=vfat -o device) ; do
 		mount -t vfat -o ro,codepage=437,iocharset=iso8859-1 "$dev" /mnt/rootfs-overlay-medium 2>/dev/null \
 			|| continue
-		image=$(find /mnt/rootfs-overlay-medium -maxdepth 3 -type f -iname "rootfs-${rootfs_overlay_sha256}.squashfs" | sed -n 1p)
+		image=$(find /mnt/rootfs-overlay-medium/EFI -maxdepth 3 -type f -iname "rootfs-${rootfs_overlay_sha256}.squashfs" 2>/dev/null | sed -n 1p)
 		if [ -n "$image" ] ; then
 			log_success_msg "rootfs-overlay found root filesystem image $dev:${image#/mnt/rootfs-overlay-medium}"
 			return 0

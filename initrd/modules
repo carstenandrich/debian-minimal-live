@@ -1,0 +1,39 @@
+# kernel modules included in the initrd, i.e., drivers required to mount the
+# boot medium and the root filesystem image. dependencies are resolved by
+# initrd.sh and built-in modules are skipped. missing modules only cause a
+# warning. these modules remain in the root filesystem as well.
+
+# storage controllers and disks
+ahci
+nvme
+vmd
+sd_mod
+virtio_pci
+virtio_blk
+virtio_scsi
+
+# USB host controllers and mass storage
+xhci_pci
+ehci_pci
+ohci_pci
+uhci_hcd
+usb_storage
+uas
+
+# SD/MMC card readers
+mmc_block
+sdhci_pci
+sdhci_acpi
+rtsx_pci_sdmmc
+
+# file systems (init mounts FAT with codepage=437,iocharset=iso8859-1)
+vfat
+nls_cp437
+nls_iso8859-1
+loop
+squashfs
+overlay
+
+# keyboard for emergency shell
+usbhid
+hid_generic
